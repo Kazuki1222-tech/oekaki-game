@@ -89,31 +89,39 @@ const load=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const save=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 
 // COUNTER-BEGIN
-// h: 腰のy, s: 肩のy, x: 腰のx（すべて画面比0-1、yは下向き正）, torso: 肩〜腰の長さ
+// h: 腰のy, s: 肩のy, x: 腰のx（画面比0-1、yは下向き正）, torso: 肩〜腰の長さ
+// 「谷（いちばん低い位置）→山（頂点）→落下」の振れ幅で1回と数える
 function makeCounter(opt){
-  const o=Object.assign({win:1500,up:0.07,minGap:150,maxAir:700,drift:0.25,driftWin:500},opt);
-  let buf=[],state='down',last=-1e9,upAt=0,sm=null,ss=null,maxS=0,driftUntil=0;
+  const o=Object.assign({up:0.07,minGap:150,maxRise:700,drift:0.6},opt);
+  let buf=[],sm=null,ss=null,tor=null,lo=null,loT=0,hi=0,hiT=0,sLo=0,sHi=0,last=-1e9,driftUntil=0,avg=0;
+  const trough=(t)=>{lo=sm;loT=t;hi=sm;hiT=t;sLo=ss;sHi=ss};
   return {o,
-    reset(){buf=[];state='down';last=-1e9;sm=null;ss=null;driftUntil=0},
+    reset(){buf=[];sm=ss=tor=lo=null;last=-1e9;driftUntil=0;avg=0},
     push(t,h,torso,s=h-torso,x=0.5){
-      sm=sm==null?h:sm*0.25+h*0.75;ss=ss==null?s:ss*0.25+s*0.75;
-      buf.push([t,sm,ss,x,torso]);while(buf.length&&t-buf[0][0]>o.win)buf.shift();
-      let g=-Infinity,gs=-Infinity,xmin=1,xmax=0,tmin=9,tmax=0;
-      for(const p of buf){
-        if(p[1]>g)g=p[1];if(p[2]>gs)gs=p[2];
-        if(t-p[0]<=o.driftWin){xmin=Math.min(xmin,p[3]);xmax=Math.max(xmax,p[3]);tmin=Math.min(tmin,p[4]);tmax=Math.max(tmax,p[4])}
+      sm=sm==null?h:sm*0.25+h*0.75;ss=ss==null?s:ss*0.25+s*0.75;tor=tor==null?torso:tor*0.8+torso*0.2;
+      buf.push([t,sm,ss,x,tor]);while(t-buf[0][0]>1000)buf.shift();
+      let xmin=1,xmax=0,tmin=9,tmax=0;
+      for(const p of buf){tmin=Math.min(tmin,p[4]);tmax=Math.max(tmax,p[4]);if(t-p[0]<=500){xmin=Math.min(xmin,p[3]);xmax=Math.max(xmax,p[3])}}
+      // 歩いている（横に大きく動く／カメラに近づく・離れる）間は数えない
+      if((xmax-xmin)/tor>o.drift||(tmax-tmin)/tmax>0.18)driftUntil=t+400;
+      if(t<driftUntil){trough(t);return {d:0,hit:false,state:'down',drift:true}}
+      if(lo==null||sm>=lo)trough(t);
+      else{if(sm<hi){hi=sm;hiT=t}if(ss<sHi)sHi=ss}
+      const rise=(lo-hi)/tor,fall=(sm-hi)/tor;let hit=false;
+      // 直前までのジャンプの大きさに合わせて基準を上げる（着地の反動を数えないため）
+      if(t-last>3000)avg=0;
+      const th=Math.max(o.up,avg*0.4);
+      if(rise>o.up&&fall>Math.max(o.up*0.5,rise*0.4)){
+        if(rise>th&&hiT-loT<=o.maxRise&&t-last>o.minGap&&(sLo-sHi)/tor>o.up*0.5){hit=true;last=t;avg=avg?avg*0.7+rise*0.3:rise}
+        trough(t);
+      }else if(t-hiT>450&&(t-loT>600||rise>o.up)){
+        // 谷が古くなった（立ったまま／しゃがんで立っただけ）→直近250msの最低点を谷にし直す
+        let k=buf.length-1;for(let i=buf.length-1;i>=0&&t-buf[i][0]<=250;i--)if(buf[i][1]>buf[k][1])k=i;
+        lo=buf[k][1];loT=buf[k][0];sLo=buf[k][2];hi=lo;hiT=loT;sHi=sLo;
+        for(let i=k+1;i<buf.length;i++){if(buf[i][1]<hi){hi=buf[i][1];hiT=buf[i][0]}if(buf[i][2]<sHi)sHi=buf[i][2]}
       }
-      // 横移動・前後移動（体の大きさが変わる）中は数えない
-      if((xmax-xmin)/torso>o.drift||(tmax-tmin)/tmax>0.15){driftUntil=t+400;state='down';buf=[[t,sm,ss,x,torso]]}
-      const d=(g-sm)/torso,ds=(gs-ss)/torso;let hit=false;
-      if(t<driftUntil)return {d:0,hit,state,drift:true};
-      if(state==='down'){if(d>o.up){state='up';upAt=t;maxS=ds}}
-      else{
-        maxS=Math.max(maxS,ds);
-        if(t-upAt>o.maxAir){state='down';buf=[[t,sm,ss,x,torso]]}
-        else if(d<o.up*0.35){state='down';if(t-last>o.minGap&&maxS>o.up*0.5){last=t;hit=true}}
-      }
-      return {d,hit,state,drift:false};
+      const d=(lo-sm)/tor;
+      return {d,hit,state:d>o.up?'up':'down',drift:false};
     }};
 }
 // COUNTER-END
