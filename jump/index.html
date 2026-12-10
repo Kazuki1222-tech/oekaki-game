@@ -71,6 +71,7 @@ input[type=range]{width:100%;accent-color:var(--acc);height:32px}
       <input id="up" type="range" min="0.03" max="0.20" step="0.01">
       <div class="hint">右のバーが 黄色い線をこえたら 1回。ちいさく跳んでも数えないときは 左へ、立ってるだけで数えるときは 右へ。</div>
       <label class="tog"><input id="snd" type="checkbox" checked>おと</label>
+      <button id="dbg" style="margin-top:10px;width:100%;font-size:14px">しらべる用データをコピー（映像は入りません）</button>
     </div>
     <div class="row">
       <button id="flip" aria-label="カメラ切替">🔄</button>
@@ -93,26 +94,30 @@ const save=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 // 「谷（いちばん低い位置）→山（頂点）→落下」の振れ幅で1回と数える
 function makeCounter(opt){
   const o=Object.assign({up:0.07,minGap:150,maxRise:700,drift:0.6},opt);
-  let buf=[],sm=null,ss=null,tor=null,lo=null,loT=0,hi=0,hiT=0,sLo=0,sHi=0,last=-1e9,driftUntil=0,avg=0;
+  let buf=[],sm=null,ss=null,tor=null,lo=null,loT=0,hi=0,hiT=0,sLo=0,sHi=0,last=-1e9,driftUntil=0,avg=0,base=null,baseT=0;
   const trough=(t)=>{lo=sm;loT=t;hi=sm;hiT=t;sLo=ss;sHi=ss};
   return {o,
-    reset(){buf=[];sm=ss=tor=lo=null;last=-1e9;driftUntil=0;avg=0},
+    reset(){buf=[];sm=ss=tor=lo=null;last=-1e9;driftUntil=0;avg=0;base=null},
     push(t,h,torso,s=h-torso,x=0.5){
       sm=sm==null?h:sm*0.25+h*0.75;ss=ss==null?s:ss*0.25+s*0.75;tor=tor==null?torso:tor*0.8+torso*0.2;
       buf.push([t,sm,ss,x,tor]);while(t-buf[0][0]>1000)buf.shift();
       let xmin=1,xmax=0,tmin=9,tmax=0;
       for(const p of buf){tmin=Math.min(tmin,p[4]);tmax=Math.max(tmax,p[4]);if(t-p[0]<=500){xmin=Math.min(xmin,p[3]);xmax=Math.max(xmax,p[3])}}
       // 歩いている（横に大きく動く／カメラに近づく・離れる）間は数えない
-      if((xmax-xmin)/tor>o.drift||(tmax-tmin)/tmax>0.18)driftUntil=t+400;
+      const sc=tmax; // 体の大きさの基準（しゃがむと胴が短く写るので直近1秒の最大）
+      if((xmax-xmin)/sc>o.drift||(tmax-tmin)/tmax>0.45)driftUntil=t+400;
       if(t<driftUntil){trough(t);return {d:0,hit:false,state:'down',drift:true}}
+      // 立って止まっている高さを覚える（着地の沈み→立ち直りを跳躍と数えないため。頂点がこの高さを超えた時だけ数える）
+      {let a=9,b=-9,n=0,m=0;for(const p of buf)if(t-p[0]<=250){a=Math.min(a,p[1]);b=Math.max(b,p[1]);m+=p[1];n++}
+       if(n>=3&&t-buf[0][0]>=250&&(b-a)/sc<0.035){base=m/n;baseT=t}}
       if(lo==null||sm>=lo)trough(t);
       else{if(sm<hi){hi=sm;hiT=t}if(ss<sHi)sHi=ss}
-      const rise=(lo-hi)/tor,fall=(sm-hi)/tor;let hit=false;
+      const rise=(lo-hi)/sc,fall=(sm-hi)/sc;let hit=false;
       // 直前までのジャンプの大きさに合わせて基準を上げる（着地の反動を数えないため）
       if(t-last>3000)avg=0;
-      const th=Math.max(o.up,avg*0.4);
+      const th=Math.max(o.up,avg*0.3);
       if(rise>o.up&&fall>Math.max(o.up*0.5,rise*0.4)){
-        if(rise>th&&hiT-loT<=o.maxRise&&t-last>o.minGap&&(sLo-sHi)/tor>o.up*0.5){hit=true;last=t;avg=avg?avg*0.7+rise*0.3:rise}
+        if(rise>th&&hiT-loT<=o.maxRise&&t-last>o.minGap&&!(base!=null&&t-baseT<2500&&hi>base-0.04*sc)){hit=true;last=t;const r=Math.min(rise,0.4);avg=avg?avg*0.7+r*0.3:r}
         trough(t);
       }else if(t-hiT>450&&(t-loT>600||rise>o.up)){
         // 谷が古くなった（立ったまま／しゃがんで立っただけ）→直近250msの最低点を谷にし直す
@@ -120,13 +125,14 @@ function makeCounter(opt){
         lo=buf[k][1];loT=buf[k][0];sLo=buf[k][2];hi=lo;hiT=loT;sHi=sLo;
         for(let i=k+1;i<buf.length;i++){if(buf[i][1]<hi){hi=buf[i][1];hiT=buf[i][0]}if(buf[i][2]<sHi)sHi=buf[i][2]}
       }
-      const d=(lo-sm)/tor;
+      const d=(lo-sm)/sc;
       return {d,hit,state:d>o.up?'up':'down',drift:false};
     }};
 }
 // COUNTER-END
 
 const counter=makeCounter({up:+(load('jc_up')||0.07)});
+let rec=[],recT0=0;
 let lm=null,facing='user',stream=null,running=false,count=0,mode=0,endAt=0,lastVT=-1,ac=null,wake=null,cdTimer=null;
 const LINKS=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
 
@@ -193,7 +199,9 @@ function loop(){
   if(![11,12,23,24].every(vis)){draw(p,false);meter(0);setMsg('かたと こしが うつるように はなれてね');return}
   const hy=(p[23].y+p[24].y)/2,sy=(p[11].y+p[12].y)/2,torso=hy-sy;
   if(torso<0.04){draw(p,false);meter(0);setMsg('もうすこし ちかづいてね');return}
-  const res=counter.push(now,hy,torso,sy,(p[23].x+p[24].x)/2);
+  const hx=(p[23].x+p[24].x)/2;
+  const res=counter.push(now,hy,torso,sy,hx);
+  if(running){rec.push([Math.round(now-recT0),+hy.toFixed(4),+sy.toFixed(4),+hx.toFixed(4),res.hit?1:0]);if(rec.length>1500)rec.shift()}
   draw(p,res.state==='up');meter(res.d);
   setMsg(res.drift?'うごかないで その場で とんでね':running?'':'じゅんび OK！ スタートを おしてね');
   if(running&&res.hit){count++;render();pop();tone(count%10?880:1320,60)}
@@ -208,7 +216,7 @@ function begin(){
   cdTimer=setInterval(()=>{
     n--;
     if(n>0){big(n);tone(660,120)}
-    else{clearInterval(cdTimer);cdTimer=null;big('');tone(1320,200);counter.reset();running=true;endAt=performance.now()+mode*1000}
+    else{clearInterval(cdTimer);cdTimer=null;big('');tone(1320,200);counter.reset();rec=[];recT0=performance.now();running=true;endAt=performance.now()+mode*1000}
   },1000);
 }
 function finish(){
@@ -228,6 +236,10 @@ $('go').onclick=()=>{(running||cdTimer)?finish():begin()};
 $('rst').onclick=()=>{if(running||cdTimer)finish();count=0;big('');render();if(mode)$('time').textContent=mode+'びょう'};
 $('flip').onclick=()=>{facing=facing==='user'?'environment':'user';counter.reset();startCam()};
 $('cfg').onclick=()=>$('panel').classList.toggle('open');
+$('dbg').onclick=async()=>{
+  const txt='JC1 up='+counter.o.up+' n='+count+'\n'+rec.map(r=>r.join(',')).join(';');
+  try{await navigator.clipboard.writeText(txt);$('dbg').textContent='コピーしました（'+rec.length+'コマ）'}catch(e){$('dbg').textContent='コピーできませんでした'}
+};
 $('modes').onclick=e=>{
   const b=e.target.closest('button');if(!b||running||cdTimer)return;
   mode=+b.dataset.m;for(const x of $('modes').children)x.classList.toggle('on',x===b);
